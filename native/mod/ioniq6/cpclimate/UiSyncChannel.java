@@ -22,6 +22,7 @@ final class UiSyncChannel extends Thread {
     final File dir;
     final VsChannel.Log out;
     final UiSync sync = new UiSync();
+    private final java.util.concurrent.atomic.AtomicInteger waiting = new java.util.concurrent.atomic.AtomicInteger();
 
     UiSyncChannel(File dir, VsChannel.Log out, UiSync.Layout layout) {
         super("cp-climate-uisync");
@@ -41,6 +42,11 @@ final class UiSyncChannel extends Thread {
                     + (sync.wanted == null ? "not requested" : sync.wanted.name + " " + sync.wanted.palette) + ")");
             while (true) {
                 final Socket sock = s.accept();
+                if (!Peers.admit(sock, waiting)) {
+                    out.log("SYNC too many connections waiting for the phone to be known: one closed");
+                    VsChannel.close(sock);
+                    continue;
+                }
                 new Thread("cp-climate-uisync-conn") {
                     @Override
                     public void run() {
@@ -54,7 +60,13 @@ final class UiSyncChannel extends Thread {
     }
 
     void serve(Socket sock) {
-        if (!Peers.fromPhone(sock, Peers.WAIT_MS)) {
+        boolean phone;
+        try {
+            phone = Peers.fromPhone(sock, Peers.WAIT_MS);
+        } finally {
+            waiting.decrementAndGet();
+        }
+        if (!phone) {
             out.log("SYNC connection from a device that isn't the session's phone: closed");
             try {
                 sock.close();
