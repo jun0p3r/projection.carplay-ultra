@@ -73,11 +73,12 @@ final class CarClimate extends Thread implements VehicleState.Car {
     /**
      * Cars whose front seat heat is on the body module, not USMService (Elantra CN7, 2026-12-12): there the USM
      * seat calls and options read -1, and BCMService has the states (2 off, 6 low, 7 medium, 8 high, the same
-     * numbers) and an option (2 on that car). USMService's setters still set the seats.
+     * numbers) and an option (2 on that car, 6 on the Palisade LX2 PE, whose seats ventilate too: ClimateMap.configure). USMService's setters still set the seats.
      */
     static final int txBodyDriverSeat = CarApi.code(CarApi.BCM, "getDrvSeatHeatState", "()I");
     static final int txBodyPassengerSeat = CarApi.code(CarApi.BCM, "getAstSeatHeatState", "()I");
     static final int txBodyDriverSeatOption = CarApi.code(CarApi.BCM, "getDrvSeatHeatOption", "()I");
+    static final int txBodyRearSeatOption = CarApi.code(CarApi.BCM, "getRLSeatHeatOption", "()I");
     static final int txDriverSeatOption = CarApi.code(CarApi.USM, "getFrontSeatHeat_DrvOption", "()I");
     /**
      * the wheel heater's on/off command (1 on, 0 off), only for a car whose wheel heater state USMService can't
@@ -653,12 +654,27 @@ final class CarClimate extends Thread implements VehicleState.Car {
         }
     }
 
-    /** true for a car whose front seat heat is on the body module (no USM option, a BCM one): no ventilated or rear heated seats */
-    static boolean bodySeats() {
+    /** what configure last found, null before the car reported it */
+    static volatile String configured;
+
+    /**
+     * ClimateMap.configure from what this car reports. False while the car hasn't reported its seats and unit yet
+     * (DiPO can start before the first CAN data): nothing is changed then.
+     */
+    static boolean configure(VsChannel.Log out) {
         try {
-            if (read(service(USM), USM_IFACE, txDriverSeatOption) >= 0) return false;
-            return read(service(BCM), BCM_IFACE, txBodyDriverSeatOption) > 0;
+            int usmSeat = read(service(USM), USM_IFACE, txDriverSeatOption);
+            IBinder bcm = service(BCM), datc = service(DATC);
+            int bodySeat = read(bcm, BCM_IFACE, txBodyDriverSeatOption), bodyRear = read(bcm, BCM_IFACE, txBodyRearSeatOption);
+            int unit = read(datc, DATC_IFACE, txUnit);
+            if (usmSeat < 0 && bodySeat < 0 || unit != ClimateMap.CELSIUS && unit != ClimateMap.FAHRENHEIT) return false;
+            String now = "USM seat " + usmSeat + ", body seat " + bodySeat + ", body rear seat " + bodyRear + ", unit " + unit
+                    + ": " + ClimateMap.configure(usmSeat, bodySeat, bodyRear, newTempRange(), unit);
+            if (!now.equals(configured)) out.log("CAR options: " + now);
+            configured = now;
+            return true;
         } catch (Throwable t) {
+            out.log("CAR options not read: " + t);
             return false;
         }
     }

@@ -41,10 +41,38 @@ final class ClimateMap {
      */
     static volatile boolean newRange;
     static final int TEMP_LOW = 1, TEMP_HIGH = 0xfe;
+    /** the same table in °F: LO, 62-82 °F, HI (Palisade LX2 PE, 2026-12-25); a raw value is the °F - 56 there */
+    static final int NEW_MAX_F = 82, F_BASE = 56;
     /** the seat level a seat goes to when turned on with no level known (3 on cars with body-module seats: their button's first step) */
     static volatile long firstOn = 1;
     /** the car's fresh air (not recirculating) intake value, as it reports it (2 until it does; 0 on the Elantra CN7) */
     static volatile int freshIntake = 2;
+    /** the rear seats' heat levels: 2 (low, high), or 3 (low, medium, high: the Palisade's second row) */
+    static volatile int rearMax = 2;
+    /** BCMService's seat option on a car whose seats heat and ventilate (Palisade, front and second row; the Elantra's is 2) */
+    static final int OPTION_VENTILATED = 6;
+
+    /**
+     * What differs between cars, from what this one reports (-1: can't be read); returns it for the log.
+     * usmSeat: USMService's front seat option, which only cars with their front seats on USMService have (Ioniq 6).
+     * bodySeat, bodyRear: BCMService's front and second row seat options, for the others. newTemp: isNewTempRange.
+     * unit: the temperature unit at start, whose table's ends CarPlay's range takes.
+     */
+    static synchronized String configure(int usmSeat, int bodySeat, int bodyRear, boolean newTemp, int unit) {
+        boolean body = usmSeat < 0 && bodySeat > 0, ventilated = body && bodySeat == OPTION_VENTILATED;
+        boolean rear = !body || ventilated && bodyRear > 0;
+        VehicleState.coolingMin = body && !ventilated ? 0 : -4;
+        VehicleState.rearSeats = rear;
+        VehicleState.rearZone = rear;
+        firstOn = body ? 3 : 1;
+        rearMax = ventilated ? 3 : 2;
+        newRange = newTemp;
+        LO = !newTemp ? 16.0 : unit == CELSIUS ? 16.5 : 16.0;
+        HI = !newTemp ? 32.5 : unit == CELSIUS ? 27.5 : 28.5;
+        return "front seats on the " + (body ? "body module" : "USM") + (body && !ventilated ? ", no cooling" : "") + ", rear seats "
+                + (rear ? "with " + rearMax + " heat levels" : "left out") + ", temperatures "
+                + (!newTemp ? "as the Ioniq 6's" : unit == CELSIUS ? "LO, 17-27 C, HI" : "LO, 62-82 F, HI");
+    }
     static final int TEMP_NORMAL = 0xffff;
     /** not Float.NaN: javac writes that as the literal 0x7fc00000, which the porter takes for a resource id */
     static final float NAN = Float.parseFloat("NaN");
@@ -115,6 +143,8 @@ final class ClimateMap {
                 if (known(r.on)) v.put(REAR2_ON, r.on == 1);
             }
         }
+        // the newer table's HI is 0xfe, which the car's byte gives as -2
+        if (newRange && r.passengerRaw == (byte) TEMP_HIGH) r.passengerRaw = TEMP_HIGH;
         if (known(r.sync) && known(r.passengerRaw)) {
             boolean synced = r.sync == 1;
             boolean zone = r.driverOnly >= 0 ? r.driverOnly == 0 : synced || r.passengerRaw != 0;
@@ -128,6 +158,7 @@ final class ClimateMap {
                     : !zone ? null
                     : r.passengerState == TEMP_NORMAL && celsius && known(r.passengerC) ? Double.valueOf(temperature(r.passengerC))
                     : r.passengerState == TEMP_NORMAL && !celsius && known(r.passengerF) ? Double.valueOf(fahrenheit(r.passengerF))
+                    : newRange && !celsius ? Double.valueOf(fahrenheit(r.passengerRaw + F_BASE))
                     : Double.valueOf(temperature(r.passengerRaw / 2.0 + 14));
             if (!off && zone && !synced && passenger != null) remember(lastDriver, passenger);
             if (passenger != null) v.put(PASSENGER_TARGET, passenger);
@@ -166,13 +197,18 @@ final class ClimateMap {
         v.put(onIid, level > 0);
     }
 
-    /** a rear seat's heat: the car's state 2 off, 6 low, 8 high are levels 0 / 1 / 2 */
+    /**
+     * a rear seat's heat: the car's state 2 off, 6 low, 8 high are levels 0 / 1 / 2 (with rearMax 3: 6 / 7 / 8 are 1 / 2 / 3).
+     * CarPlay has no control for its ventilation (3-5), which shows as heat off
+     */
     static void rearSeat(Map<Long, Object> v, int state, long levelIid, long onIid) {
         long level;
         switch (state) {
             case 2: level = 0; break;
+            case 3: case 4: case 5: level = 0; break;
             case 6: level = 1; break;
-            case 7: case 8: level = 2; break;
+            case 7: level = 2; break;
+            case 8: level = rearMax; break;
             default: return;
         }
         v.put(levelIid, level);
@@ -196,6 +232,7 @@ final class ClimateMap {
             case 2: upper = true; lower = true; break;
             case 3:
             case 4: upper = false; lower = true; break;
+            case 5:         // under defrost (the Palisade's 10)
             case 10: upper = false; lower = false; break;
             default: return;
         }
@@ -259,8 +296,8 @@ final class ClimateMap {
 
     /** of two rear seat heat states (2 off, 6 low, 7/8 high, -1 not read), the warmer one */
     static int warmer(int a, int b) {
-        int ra = a == 6 ? 1 : a == 7 || a == 8 ? 2 : a == 2 ? 0 : -1;
-        int rb = b == 6 ? 1 : b == 7 || b == 8 ? 2 : b == 2 ? 0 : -1;
+        int ra = a >= 6 && a <= 8 ? a : a >= 2 && a <= 5 ? 0 : -1;
+        int rb = b >= 6 && b <= 8 ? b : b >= 2 && b <= 5 ? 0 : -1;
         return ra >= rb ? a : b;
     }
 
@@ -514,7 +551,7 @@ final class ClimateMap {
         return new Command(SEAT, code, l == 0 ? 2 : (int) l + 5, 0);
     }
 
-    /** rear seat heat level 0-2 (or on/off: on = low) as USMService's state: 2 off, 6 low, 8 high */
+    /** rear seat heat level 0-rearMax (or on/off: on = low) as USMService's state: 2 off, 6 low, 7 medium (of 3), 8 high */
     static Command rearSeat(int code, boolean onOff, Object v, Object level) {
         long l;
         if (onOff) {
@@ -522,9 +559,10 @@ final class ClimateMap {
             l = (Boolean) v ? Math.max(1, number(level, 1)) : 0;
         } else {
             if (!(v instanceof Long)) return null;
-            l = Math.max(0, Math.min(2, (Long) v));
+            l = (Long) v;
         }
-        return new Command(SEAT, code, l == 0 ? 2 : l == 1 ? 6 : 8, 0);
+        l = Math.max(0, Math.min(rearMax, l));
+        return new Command(SEAT, code, l == 0 ? 2 : l == rearMax ? 8 : (int) l + 5, 0);
     }
 
     /**
@@ -544,8 +582,13 @@ final class ClimateMap {
         return new Command(SEAT, code, (int) l + 2, 0);
     }
 
-    /** a CarPlay °C setpoint as the car's whole °F, inside its 62-90 range */
+    /** a CarPlay °C setpoint as the car's whole °F, inside its 62-90 range; the newer table's: 62-82, LO and HI as their raw value + 56 */
     static int toFahrenheit(double c) {
+        if (newRange) {
+            if (c <= LO) return TEMP_LOW + F_BASE;
+            if (c >= HI) return TEMP_HIGH + F_BASE;
+            return (int) Math.max(MIN_F, Math.min(NEW_MAX_F, Math.round(c * 1.8 + 32)));
+        }
         return (int) Math.max(MIN_F, Math.min(MAX_F, Math.round(c * 1.8 + 32)));
     }
 

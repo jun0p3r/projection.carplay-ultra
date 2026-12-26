@@ -303,7 +303,7 @@ final class VehicleState {
      * has no rear temperature, so it mirrors the driver's.
      */
     static volatile boolean rearZone = true;
-    /** false for a car with no rear seat heat (CarClimate.bodySeats): the rear seat controls are left out */
+    /** false for a car with no rear seat heat (ClimateMap.configure): the rear seat controls are left out */
     static volatile boolean rearSeats = true;
 
     /** a read-only copy of the driver's Temperature service for the rear row */
@@ -534,10 +534,10 @@ final class VehicleState {
         if (!rearSeats) {
             // none
         } else if (coolingLayout && rowRear && !twoRear) {
-            seatServices.add(seatCopy(seatTemplate, 1033, "seat_2ndRow", 2, false, values));
+            seatServices.add(seatCopy(seatTemplate, 1033, "seat_2ndRow", ClimateMap.rearMax, false, values));
         } else {
-            seatServices.add(seatCopy(seatTemplate, 1033, "seat_2ndRow_left", 2, false, values));
-            seatServices.add(seatCopy(seatTemplate, 1037, "seat_2ndRow_right", 2, false, values));
+            seatServices.add(seatCopy(seatTemplate, 1033, "seat_2ndRow_left", ClimateMap.rearMax, false, values));
+            seatServices.add(seatCopy(seatTemplate, 1037, "seat_2ndRow_right", ClimateMap.rearMax, false, values));
         }
         if (coolingLayout) {
             withCooling(seatTemplate);

@@ -19,6 +19,7 @@ final class ClusterSink extends Thread {
     final VsChannel.Log out;
     final int port;
     final String what;
+    private final java.util.concurrent.atomic.AtomicInteger waiting = new java.util.concurrent.atomic.AtomicInteger();
 
     ClusterSink(VsChannel.Log out) {
         this(out, PORT, "cluster");
@@ -42,6 +43,11 @@ final class ClusterSink extends Thread {
             out.log(what + " listening on port " + port + " (experiment)");
             while (true) {
                 final Socket sock = s.accept();
+                if (!Peers.admit(sock, waiting)) {
+                    out.log(what + " too many connections waiting for the phone to be known: one closed");
+                    VsChannel.close(sock);
+                    continue;
+                }
                 new Thread("cp-climate-cluster-conn") {
                     @Override
                     public void run() {
@@ -55,7 +61,13 @@ final class ClusterSink extends Thread {
     }
 
     void drain(Socket sock) {
-        if (!Peers.fromPhone(sock, Peers.WAIT_MS)) {
+        boolean phone;
+        try {
+            phone = Peers.fromPhone(sock, Peers.WAIT_MS);
+        } finally {
+            waiting.decrementAndGet();
+        }
+        if (!phone) {
             out.log(what + " stream from a device that isn't the session's phone: closed");
             try {
                 sock.close();

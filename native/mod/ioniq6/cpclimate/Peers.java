@@ -3,6 +3,7 @@ package ioniq6.cpclimate;
 import java.net.InetAddress;
 import java.net.Socket;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * The phone of the current CarPlay session, so the streams the phone opens on the hotspot (cluster, video
@@ -16,6 +17,8 @@ import java.util.Arrays;
 final class Peers {
     /** how long a stream from an address that isn't (yet) the phone's waits for the phone to be named */
     static volatile long WAIT_MS = 15000;
+    /** how many connections one listener lets wait for that; the known phone's own are always let in */
+    static final int MAX_WAITING = 4;
     private static final Object lock = new Object();
     private static InetAddress phone;
 
@@ -68,6 +71,16 @@ final class Peers {
                 }
             }
         }
+    }
+
+    /**
+     * Whether a listener takes a new connection on: true counts it in waiting (the connection's thread takes it out
+     * again once fromPhone has answered), false means too many wait already and the caller closes it.
+     */
+    static boolean admit(Socket sock, AtomicInteger waiting) {
+        if (waiting.incrementAndGet() <= MAX_WAITING || isPhone(sock.getInetAddress())) return true;
+        waiting.decrementAndGet();
+        return false;
     }
 
     /** the same address (an IPv6 link-local address's interface scope left aside) */

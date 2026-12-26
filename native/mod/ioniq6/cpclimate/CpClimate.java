@@ -28,7 +28,8 @@ import java.util.Set;
 public final class CpClimate {
     static final String DIPO = "com.daudio.app.dipo";
     static final String GUARD_FILE = "cp-climate-guard";
-    static final int GUARD_STARTS = 2;
+    /** starts since the head unit last booted (DiPO crashing), and starts in all (the owner restarting it, or the unit rebooting) */
+    static final int GUARD_STARTS = 2, GUARD_BOOTS = 5;
     static final long GUARD_MS = 10 * 60 * 1000L;
     static final long HEALTHY_MS = 60 * 1000L;
     /** the session's stream SETUPs come in after it has started */
@@ -91,12 +92,14 @@ public final class CpClimate {
         File dir = app.context != null ? app.context.getFilesDir() : new File("/data/data/" + DIPO + "/files");
         guard = new File(dir, GUARD_FILE);
         ClimateMap.loadSetpoints(new File(dir, "cpc-setpoints"));
-        List<Long> starts = recentStarts();
-        if (starts.size() >= GUARD_STARTS) {
-            m.error("crash guard: DiPO started " + starts.size() + " times in " + GUARD_MS / 60000
-                    + " min with the patch on, so it stays off this time (delete " + guard + " to retry)", null);
+        List<String> starts = recentStarts();
+        String boot = bootId();
+        if (tripped(starts, boot)) {
+            // thrown, not only logged: Ultra.boot then reports "failed", which keeps the native half (gate.c) off too
+            throw new IllegalStateException("crash guard: DiPO started " + starts.size() + " times in " + GUARD_MS / 60000
+                    + " min with the patch on, so it stays off this time (delete " + guard + " to retry)");
         } else {
-            starts.add(System.currentTimeMillis());
+            starts.add(System.currentTimeMillis() + " " + boot);
             save(starts);
             // keys and the phone's proxy parameters a session before this process left behind
             Secrets.clear(dir, 0, log(m));
@@ -104,22 +107,26 @@ public final class CpClimate {
             // controls, the vent card, video and its log); the test settings of 1.0.4-1.1.7 are fixed at what
             // worked in the car (Ioniq 6, 2026-11-10 to 11-12).
             boolean ultra = m.settingBoolean("carplay_ultra", true);
+            // the virtual cluster, the theme's uiSync channel and enhancedRequestCarUI: off, as iOS 27.4 (24D5036h) ends the
+            // session with them on (Palisade, 2026-12-25: at once with all three, after 30 s without uiSync; with none of them
+            // CarPlay stayed up with the climate controls). The climate controls don't need them.
+            boolean display = ultra && m.settingBoolean("ultra_display", false);
             writeSize(dir, "100");
             writeDock(dir, "1");                                  // the bottom dock with the climate bar
             writeVersion(dir, "950");                             // receiver version 950.7.1 in /info
             writeFlag(dir, "cpc-extras", true, "LIVI display extras");
             writeCluster(dir, "full");                            // the instrument panel with its plugin (climate overlay)
             writeWide(dir, "0");
-            writeUltra(dir, ultra ? 2 : 0);                       // virtual cluster + the theme's display names
+            writeUltra(dir, display ? 2 : 0);                       // virtual cluster + the theme's display names
             writeFlag(dir, "cpc-iap", false, "iAPChannel");       // iAP over CarPlay: the experiment was removed in 1.1.8
             // the theme's vehicle: the Aston Martin DBX (the vehicle_variant test of 1.0.4 is gone; the Climate
             // app's car picture needed /info's vehicle description, 1.0.6, not another model)
             VehicleState.variant = ultra ? "DBX" : "";
             m.log("vehicle variant " + (VehicleState.variant.isEmpty() ? "none" : VehicleState.variant));
-            boolean uiSync = ultra;                               // the theme's layouts, palettes and wallpapers
+            boolean uiSync = display;                               // the theme's layouts, palettes and wallpapers
             writeFlag(dir, "cpc-uisync", uiSync, "uiSync (CarPlay theme layouts and palettes)");
             writeFeatures(dir, ultra ? "livi_all" : "off");
-            writeFlag(dir, "cpc-xfeat", ultra, "/info enhancedRequestCarUI");
+            writeFlag(dir, "cpc-xfeat", display, "/info enhancedRequestCarUI");
             // bit 1 = videoPlayback (the phone's AirPlay video while parked), bit 2 = hevc; both only when the phone offers them
             // off unless the owner turns it on (1.1.8); and even then only while parked (ParkGuard)
             int extraBits = m.settingBoolean("video_playback", false) ? 1 : 0;
@@ -154,31 +161,19 @@ public final class CpClimate {
             VehicleState.rowRear = "c".equals(layout);
             VehicleState.twoRear = "d".equals(layout);
             m.log("seat controls: " + ("off".equals(layout) ? "off" : "c".equals(layout) ? "rear row as one seat" : "rear left and right"));
-            // the car's own seats and temperature table (2026-12, Elantra CN7): front seat heat on the body module means
-            // no ventilated and no rear heated seats; the newer table is LO, 17-27 °C, HI
-            if (CarClimate.bodySeats()) {
-                VehicleState.coolingMin = 0;
-                VehicleState.rearSeats = false;
-                VehicleState.rearZone = false;
-                ClimateMap.firstOn = 3;
-                m.log("front seat heat on the body module: no seat cooling or rear seat controls");
-            }
-            if (CarClimate.newTempRange()) {
-                ClimateMap.newRange = true;
-                ClimateMap.LO = 16.5;
-                ClimateMap.HI = 27.5;
-                m.log("temperature range LO, 17-27 C, HI (isNewTempRange)");
-            }
+            // the car's own seats and temperature table (Elantra CN7, Palisade LX2 PE), or the Ioniq 6's until it reports them
+            CarClimate.configure(log);
             // the wheel heater fits since the vent buttons can go on the passenger's card (1.1.4)
             VehicleState.wheelHeater = m.settingBoolean("wheel_heater", true);
             VehicleState.ventCard = "driver".equals(m.settingString("vent_card", "passenger")) ? "driver" : "passenger";
             // /info's copy of the car (the phone builds its car from it): cp-climate's description, not LIVI's
             writeVspi(dir, log);
+            if (!ClimateMap.newRange) configureLater(dir, log);
             CarClimate car = new CarClimate(state, lanes, log);
             VsChannel.car = car;
             car.start();
             // the Ultra experiment: the virtual cluster's video goes here and is thrown away
-            if (ultra) new ClusterSink(log).start();
+            if (display) new ClusterSink(log).start();
             if ((extraBits & 1) != 0) new ClusterSink(log, 7134, "videoPlayback").start();
             // the test files of 1.1.4-1.1.7 (sound only, picture only): picture only is now the engine's own choice
             new File(dir, "cpc-video-nopicture").delete();
@@ -205,6 +200,33 @@ public final class CpClimate {
             if (uiSync) new UiSyncChannel(dir, log, UiSync.layout("off")).start();
         }
         m.log("M4 in " + app.processName + " (guard " + guard + ", " + starts.size() + " recent start(s))");
+    }
+
+    /**
+     * CarClimate.configure again every 2 s (for 10 min) until the car has reported its options, and a minute more for the
+     * newer temperature table, which may come later (the unit isn't followed after that); /info's copy again when they change
+     */
+    static void configureLater(final File dir, final VsChannel.Log log) {
+        Thread t = new Thread("cp-climate-options") {
+            @Override
+            public void run() {
+                try {
+                    int known = CarClimate.configured != null ? 1 : 0;
+                    for (int i = 0; i < 300 && known < 30 && !ClimateMap.newRange; i++) {
+                        Thread.sleep(2000);
+                        String before = CarClimate.configured;
+                        if (!CarClimate.configure(log)) continue;
+                        known++;
+                        if (!CarClimate.configured.equals(before)) writeVspi(dir, log);
+                    }
+                    if (known == 0) log.log("CAR options never reported: as the Ioniq 6's");
+                } catch (Throwable t) {
+                    log.log("CAR options: " + t);
+                }
+            }
+        };
+        t.setDaemon(true);
+        t.start();
     }
 
     /** after CarPlayService.onSessionStarted (the patched method calls it) */
@@ -425,8 +447,9 @@ public final class CpClimate {
         }
     }
 
-    static List<Long> recentStarts() {
-        List<Long> out = new ArrayList<Long>();
+    /** the guard file's starts of the last GUARD_MS, each "<time> <boot id>" (only the time up to 1.0.4) */
+    static List<String> recentStarts() {
+        List<String> out = new ArrayList<String>();
         long now = System.currentTimeMillis();
         try {
             BufferedReader in = new BufferedReader(new FileReader(guard));
@@ -434,8 +457,8 @@ public final class CpClimate {
                 String l;
                 while ((l = in.readLine()) != null) {
                     try {
-                        long t = Long.parseLong(l.trim());
-                        if (now - t < GUARD_MS && t <= now) out.add(t);
+                        long t = Long.parseLong(l.trim().split(" ")[0]);
+                        if (now - t < GUARD_MS && t <= now) out.add(l.trim());
                     } catch (NumberFormatException e) {
                         // a damaged line: skipped
                     }
@@ -449,11 +472,36 @@ public final class CpClimate {
         return out;
     }
 
-    static void save(List<Long> starts) {
+    /**
+     * Whether DiPO keeps starting without a healthy session: GUARD_STARTS times since the unit booted, or GUARD_BOOTS times
+     * in all, so an owner's few restarts don't count as crashes but a unit that keeps rebooting does.
+     */
+    static boolean tripped(List<String> starts, String boot) {
+        int here = 0;
+        for (String s : starts) if (s.endsWith(" " + boot)) here++;
+        return here >= GUARD_STARTS || starts.size() >= GUARD_BOOTS;
+    }
+
+    /** the kernel's id for this boot; "-" if it can't be read, which counts every start as one boot's (as before 1.0.5) */
+    static String bootId() {
+        try {
+            BufferedReader in = new BufferedReader(new FileReader("/proc/sys/kernel/random/boot_id"));
+            try {
+                String l = in.readLine();
+                return l == null || l.trim().isEmpty() ? "-" : l.trim();
+            } finally {
+                in.close();
+            }
+        } catch (Exception e) {
+            return "-";
+        }
+    }
+
+    static void save(List<String> starts) {
         try {
             FileWriter w = new FileWriter(guard);
             try {
-                for (Long t : starts) w.write(t + "\n");
+                for (String t : starts) w.write(t + "\n");
             } finally {
                 w.close();
             }

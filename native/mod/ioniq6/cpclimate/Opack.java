@@ -74,6 +74,7 @@ final class Opack {
         if (tag == 0x01) return "true";
         if (tag == 0x02) return "false";
         if (tag == 0x04) return "null";
+        if (tag == 0x07) return "-1";   // OPACK's one-byte -1, as in OpackCodec
         if (tag == 0x05) {
             StringBuilder u = new StringBuilder("uuid:");
             for (int i = 0; i < 16; i++) u.append(String.format("%02x", take()));
